@@ -1,0 +1,15 @@
+# Dependências (as pastas que você viu na imagem)
+node_modules/
+
+# Variáveis de ambiente (senhas e chaves)
+.env
+
+# Certificados do Sicoob (Segurança total aqui)
+certs/
+*.pem
+*.p12
+*.key
+
+# Logs e arquivos do sistema
+npm-debug.log*
+.DS_Store
