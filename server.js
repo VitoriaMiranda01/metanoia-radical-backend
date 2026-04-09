@@ -9,7 +9,12 @@ const qs = require('qs'); // Utilitário para formatar os dados do token
 require('dotenv').config();
 
 const app = express();
-app.use(cors());
+app.use(cors({
+    origin: [
+        'https://metanoiaradicalserra.com.br',
+        'https://www.metanoiaradicalserra.com.br'
+    ]
+}));
 app.use(express.json());
 
 // Configuração para certificados .pem
