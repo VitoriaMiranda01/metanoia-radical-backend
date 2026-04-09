@@ -13,9 +13,19 @@ app.use(cors());
 app.use(express.json());
 
 // Configuração para certificados .pem
+// Suporta tanto variáveis de ambiente com conteúdo direto (produção/Railway)
+// quanto caminhos de arquivo (desenvolvimento local)
+const certContent = process.env.SICOOB_CERT_CONTENT
+    ? Buffer.from(process.env.SICOOB_CERT_CONTENT, 'base64').toString('utf-8')
+    : fs.readFileSync(process.env.SICOOB_CERT_PATH);
+
+const keyContent = process.env.SICOOB_KEY_CONTENT
+    ? Buffer.from(process.env.SICOOB_KEY_CONTENT, 'base64').toString('utf-8')
+    : fs.readFileSync(process.env.SICOOB_KEY_PATH);
+
 const httpsAgent = new https.Agent({
-    cert: fs.readFileSync(process.env.SICOOB_CERT_PATH),
-    key: fs.readFileSync(process.env.SICOOB_KEY_PATH),
+    cert: certContent,
+    key: keyContent,
     passphrase: process.env.SICOOB_CERT_PASS,
     rejectUnauthorized: false
 });
