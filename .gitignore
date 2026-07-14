@@ -9,6 +9,8 @@ certs/
 *.pem
 *.p12
 *.key
+cert_b64.txt
+key_b64.txt
 
 # Logs e arquivos do sistema
 npm-debug.log*
