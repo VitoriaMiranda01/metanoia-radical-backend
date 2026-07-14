@@ -17,22 +17,23 @@ app.use(cors({
 }));
 app.use(express.json());
 
-// Configuração do certificado mTLS
-// Suporta conteúdo direto em base64 (produção) ou caminhos de arquivo (local)
-const certContent = process.env.SICOOB_CERT_CONTENT
-    ? Buffer.from(process.env.SICOOB_CERT_CONTENT, 'base64').toString('utf-8')
-    : fs.readFileSync(process.env.SICOOB_CERT_PATH);
+// Configuração do certificado mTLS (carregado sob demanda)
+function getHttpsAgent() {
+    const certContent = process.env.SICOOB_CERT_CONTENT
+        ? Buffer.from(process.env.SICOOB_CERT_CONTENT, 'base64').toString('utf-8')
+        : fs.readFileSync(process.env.SICOOB_CERT_PATH);
 
-const keyContent = process.env.SICOOB_KEY_CONTENT
-    ? Buffer.from(process.env.SICOOB_KEY_CONTENT, 'base64').toString('utf-8')
-    : fs.readFileSync(process.env.SICOOB_KEY_PATH);
+    const keyContent = process.env.SICOOB_KEY_CONTENT
+        ? Buffer.from(process.env.SICOOB_KEY_CONTENT, 'base64').toString('utf-8')
+        : fs.readFileSync(process.env.SICOOB_KEY_PATH);
 
-const httpsAgent = new https.Agent({
-    cert: certContent,
-    key: keyContent,
-    passphrase: process.env.SICOOB_CERT_PASS,
-    rejectUnauthorized: false
-});
+    return new https.Agent({
+        cert: certContent,
+        key: keyContent,
+        passphrase: process.env.SICOOB_CERT_PASS,
+        rejectUnauthorized: false
+    });
+}
 
 // Rota de health check
 app.get('/health', (req, res) => {
@@ -43,6 +44,7 @@ app.get('/health', (req, res) => {
 app.post('/gerar-pix', async (req, res) => {
     try {
         const { valor, cpf, nome } = req.body;
+        const httpsAgent = getHttpsAgent();
 
         // 1. Obter token de acesso
         const authResponse = await axios({
