@@ -116,7 +116,10 @@ app.post('/gerar-pix', async (req, res) => {
         // 4. Gerar imagem do QR Code localmente
         const qrcode = await QRCode.toDataURL(pixCopiaECola);
 
-        res.json({ pixCopiaECola, qrcode });
+        // txid precisa ir na resposta -- e o identificador real da cobranca no
+        // Sicoob, usado depois para casar a notificacao do webhook com o
+        // registro correto na tabela pix_sicoob (ver sicoob-pix-create).
+        res.json({ pixCopiaECola, qrcode, txid });
 
     } catch (error) {
         console.error('Erro ao gerar PIX:', error.response ? JSON.stringify(error.response.data) : error.message);
