@@ -1,333 +1,227 @@
-/**
- * Teste de Exploração da Condição de Bug — Tarefa 1
- *
- * Property 1: Bug Condition — Endpoint de imagem inexistente e pixCopiaECola vazio
- *
- * Este teste DEVE FALHAR no código atual — a falha confirma que o bug existe.
- * Quando o fix for aplicado (Tarefa 3), este mesmo teste deverá PASSAR.
- *
- * Validates: Requirements 1.1, 1.2, 1.3
- */
-
 'use strict';
 
-// Mock do axios ANTES de qualquer require do server
+// Testes do /gerar-pix com o banco simulado (axios mockado).
+// - Sicoob: o comportamento de producao nao pode mudar.
+// - Sicredi: fluxo do Guia Tecnico (token Basic reaproveitado, chave por
+//   variavel, modalidadeAlteracao 0).
+// - Segredo compartilhado com a Edge Function.
+
 jest.mock('axios');
 const axios = require('axios');
+const request = require('supertest');
 
-// Mock do fs para evitar leitura real de certificados
-jest.mock('fs', () => ({
-  readFileSync: jest.fn().mockReturnValue('mock-cert-content'),
-}));
+const b64 = (s) => Buffer.from(s).toString('base64');
 
-// Mock das variáveis de ambiente necessárias para o server.js inicializar
-process.env.SICOOB_CERT_PATH = 'certs/mock.pem';
-process.env.SICOOB_KEY_PATH = 'certs/mock.key';
-process.env.SICOOB_CERT_PASS = 'mock-pass';
-process.env.SICOOB_CLIENT_ID = 'mock-client-id';
-process.env.PORT = '3099';
+process.env.SICOOB_CERT_CONTENT = b64('cert-sicoob');
+process.env.SICOOB_KEY_CONTENT = b64('key-sicoob');
+process.env.SICOOB_CLIENT_ID = 'client-sicoob';
+process.env.SICREDI_CERT_CONTENT = b64('cert-sicredi');
+process.env.SICREDI_KEY_CONTENT = b64('key-sicredi');
+process.env.SICREDI_CLIENT_ID = 'id-sicredi';
+process.env.SICREDI_CLIENT_SECRET = 'segredo-sicredi';
 
-describe('Property 1: Bug Condition — Endpoint de imagem inexistente e pixCopiaECola vazio', () => {
-  let app;
+const app = require('./server');
+const sicredi = require('./providers/sicredi');
 
-  beforeAll(() => {
-    // Carrega o app após os mocks estarem configurados
-    app = require('./server');
-  });
+const payload = { valor: '150.00', cpf: '987.654.321-00', nome: 'José Ângelo' };
+const gerar = (corpo = payload, cabecalhos = {}) =>
+  request(app).post('/gerar-pix').set(cabecalhos).send(corpo);
 
-  afterAll((done) => {
-    // Fecha o servidor se ele expõe o método close
-    if (app && typeof app.close === 'function') {
-      app.close(done);
-    } else {
-      done();
-    }
-  });
-
-  beforeEach(() => {
-    jest.clearAllMocks();
-  });
-
-  test(
-    'POST /gerar-pix com payload válido deve retornar pixCopiaECola não vazio e qrcode começando com data:image/png;base64,',
-    async () => {
-      /**
-       * Simula o cenário do bug:
-       * - POST /pix/api/v2/cob retorna { txid: "abc123", pixCopiaECola: "" }
-       * - GET /pix/api/v2/cob/abc123/imagem retorna 404
-       *
-       * O código atual vai:
-       * 1. Obter token (mock retorna access_token)
-       * 2. Criar cobrança (mock retorna pixCopiaECola vazio)
-       * 3. Tentar buscar imagem via endpoint inexistente → 404 → catch → status 500
-       *    OU retornar { pixCopiaECola: "", qrcode: undefined }
-       *
-       * EXPECTED (comportamento correto após fix):
-       * - pixCopiaECola não vazio
-       * - qrcode começando com "data:image/png;base64,"
-       *
-       * ACTUAL (comportamento bugado atual):
-       * - status 500 OU { pixCopiaECola: "", qrcode: undefined }
-       */
-
-      // Mock 1: token OAuth2
-      axios.mockResolvedValueOnce({
-        data: { access_token: 'mock-token-123' },
-      });
-
-      // Mock 2: POST /pix/api/v2/cob — pixCopiaECola vazio (bug causa raiz 2)
-      axios.mockResolvedValueOnce({
-        data: { txid: 'abc123', pixCopiaECola: '' },
-      });
-
-      // Mock 3: GET /pix/api/v2/cob/abc123 (retry) — retorna pixCopiaECola preenchido
-      axios.mockResolvedValueOnce({
-        data: { txid: 'abc123', pixCopiaECola: '00020126580014br.gov.bcb.pix0136abc123' },
-      });
-
-      // Faz a requisição HTTP ao handler via supertest
-      const request = require('supertest');
-      const response = await request(app)
-        .post('/gerar-pix')
-        .send({ valor: '150.00', cpf: '123.456.789-00', nome: 'João Silva' })
-        .set('Content-Type', 'application/json');
-
-      // Assertions — estas FALHARÃO no código atual (confirmando o bug)
-      expect(response.status).toBe(200);
-      expect(response.body.pixCopiaECola).toBeTruthy();
-      expect(response.body.pixCopiaECola).not.toBe('');
-      expect(response.body.qrcode).toBeTruthy();
-      expect(response.body.qrcode).toMatch(/^data:image\/png;base64,/);
-    }
-  );
+beforeEach(() => {
+  jest.clearAllMocks();
+  axios.mockReset();
+  delete process.env.PIX_PROVEDOR;
+  delete process.env.BACKEND_SHARED_SECRET;
+  delete process.env.SICOOB_CHAVE_PIX;
+  process.env.SICREDI_CHAVE_PIX = 'chave-sicredi@exemplo.com';
+  delete process.env.SICREDI_BASE_URL;
+  sicredi._reiniciarParaTestes();
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
+afterEach(() => jest.restoreAllMocks());
 
-/**
- * Testes de Preservação — Tarefa 2
- *
- * Property 2: Preservation — Comportamento inalterado das rotas e do fluxo de autenticação/criação
- *
- * Estes testes DEVEM PASSAR no código atual (sem fix) — confirmam o baseline a preservar.
- * Após o fix (Tarefa 3), estes mesmos testes devem continuar passando.
- *
- * Validates: Requirements 3.1, 3.2, 3.3, 3.4, 3.5, 3.6
- */
+describe('Sicoob (padrao, comportamento de producao)', () => {
+  test('sem PIX_PROVEDOR usa o Sicoob, com o mesmo corpo de antes', async () => {
+    axios.mockResolvedValueOnce({ data: { access_token: 'tok' } });
+    axios.mockResolvedValueOnce({ data: { txid: 'tx1', pixCopiaECola: 'copia-e-cola' } });
 
-describe('Property 2: Preservation — Comportamento inalterado das rotas e fluxo de autenticação/criação', () => {
-  let app;
-  let request;
+    const resposta = await gerar();
 
-  beforeAll(() => {
-    app = require('./server');
-    request = require('supertest');
+    expect(resposta.status).toBe(200);
+    expect(resposta.body.txid).toBe('tx1');
+    expect(resposta.body.pixCopiaECola).toBe('copia-e-cola');
+    expect(resposta.body.qrcode).toMatch(/^data:image\/png;base64,/);
+
+    const [token, cob] = axios.mock.calls.map(([c]) => c);
+    expect(token.url).toBe(
+      'https://auth.sicoob.com.br/auth/realms/cooperado/protocol/openid-connect/token'
+    );
+    expect(token.data).toContain('client_id=client-sicoob');
+    expect(cob.url).toBe('https://api.sicoob.com.br/pix/api/v2/cob');
+    expect(cob.data).toEqual({
+      calendario: { expiracao: 3600 },
+      devedor: { cpf: '98765432100', nome: 'Jose Angelo' },
+      valor: { original: '150.00' },
+      chave: '61092027000146',
+      solicitacaoPagador: 'Inscricao Metanoia Radical',
+    });
+    for (const [c] of axios.mock.calls) expect(c.httpsAgent).toBeDefined();
   });
 
+  test('consulta a cobranca quando o copia e cola nao vem na criacao', async () => {
+    axios.mockResolvedValueOnce({ data: { access_token: 'tok' } });
+    axios.mockResolvedValueOnce({ data: { txid: 'tx2', pixCopiaECola: '' } });
+    axios.mockResolvedValueOnce({ data: { brcode: 'brcode-consulta' } });
+
+    const resposta = await gerar();
+
+    expect(resposta.status).toBe(200);
+    expect(resposta.body.pixCopiaECola).toBe('brcode-consulta');
+    expect(axios.mock.calls[2][0].url).toBe('https://api.sicoob.com.br/pix/api/v2/cob/tx2');
+  });
+
+  test('erro do banco devolve 500 sem expor o corpo do erro', async () => {
+    const erro = new Error('falhou');
+    erro.response = { status: 400, data: { detail: 'dado interno do banco' } };
+    axios.mockRejectedValueOnce(erro);
+
+    const resposta = await gerar();
+
+    expect(resposta.status).toBe(500);
+    expect(resposta.body).toEqual({ error: 'Erro ao criar cobrança PIX' });
+  });
+
+  test('dados incompletos devolvem 400 sem chamar o banco', async () => {
+    const resposta = await gerar({ valor: '10.00' });
+    expect(resposta.status).toBe(400);
+    expect(axios).not.toHaveBeenCalled();
+  });
+});
+
+describe('Segredo compartilhado com a Edge Function', () => {
+  test('sem BACKEND_SHARED_SECRET a rota continua aberta (transicao)', async () => {
+    axios.mockResolvedValueOnce({ data: { access_token: 'tok' } });
+    axios.mockResolvedValueOnce({ data: { txid: 'tx', pixCopiaECola: 'cc' } });
+    expect((await gerar()).status).toBe(200);
+  });
+
+  test('com segredo definido, chamada sem o cabecalho e recusada', async () => {
+    process.env.BACKEND_SHARED_SECRET = 'segredo-forte';
+    const resposta = await gerar();
+    expect(resposta.status).toBe(401);
+    expect(axios).not.toHaveBeenCalled();
+  });
+
+  test('com segredo definido, cabecalho errado e recusado', async () => {
+    process.env.BACKEND_SHARED_SECRET = 'segredo-forte';
+    expect((await gerar(payload, { 'x-metanoia-secret': 'outro' })).status).toBe(401);
+  });
+
+  test('com segredo definido, cabecalho certo passa', async () => {
+    process.env.BACKEND_SHARED_SECRET = 'segredo-forte';
+    axios.mockResolvedValueOnce({ data: { access_token: 'tok' } });
+    axios.mockResolvedValueOnce({ data: { txid: 'tx', pixCopiaECola: 'cc' } });
+    expect((await gerar(payload, { 'x-metanoia-secret': 'segredo-forte' })).status).toBe(200);
+  });
+});
+
+describe('Sicredi (PIX_PROVEDOR=sicredi)', () => {
   beforeEach(() => {
-    jest.clearAllMocks();
+    process.env.PIX_PROVEDOR = 'sicredi';
   });
 
-  // ─── Requirement 3.3 ────────────────────────────────────────────────────────
-  describe('3.3 — POST /gerar-pix envia devedor, valor, calendario, chave e solicitacaoPagador inalterados', () => {
-    test('os campos obrigatórios são enviados corretamente ao POST /pix/api/v2/cob', async () => {
-      // Mock: token OAuth2
-      axios.mockResolvedValueOnce({
-        data: { access_token: 'mock-token-abc' },
-      });
+  test('pede o token com Basic e cria a cobranca no padrao Bacen', async () => {
+    axios.mockResolvedValueOnce({ data: { access_token: 'tok-s', expires_in: 3599 } });
+    axios.mockResolvedValueOnce({ data: { txid: 'txs', pixCopiaECola: 'cc-s' } });
 
-      // Mock: POST /pix/api/v2/cob — sucesso com pixCopiaECola preenchido
-      axios.mockResolvedValueOnce({
-        data: { txid: 'txid-preserve', pixCopiaECola: 'pix-copia-cola-value' },
-      });
+    const resposta = await gerar();
 
-      await request(app)
-        .post('/gerar-pix')
-        .send({ valor: '200.00', cpf: '987.654.321-00', nome: 'Maria Souza' })
-        .set('Content-Type', 'application/json');
+    expect(resposta.status).toBe(200);
+    expect(resposta.body.txid).toBe('txs');
 
-      // A segunda chamada ao axios é o POST /pix/api/v2/cob
-      const cobCall = axios.mock.calls[1][0];
+    const [token, cob] = axios.mock.calls.map(([c]) => c);
+    expect(token.url).toBe('https://api-pix.sicredi.com.br/oauth/token');
+    expect(token.headers.Authorization).toBe(`Basic ${b64('id-sicredi:segredo-sicredi')}`);
+    expect(token.data).toContain('grant_type=client_credentials');
+    expect(token.httpsAgent.options.rejectUnauthorized).toBe(true);
 
-      expect(cobCall.method).toBe('post');
-      expect(cobCall.url).toBe('https://api.sicoob.com.br/pix/api/v2/cob');
-
-      // devedor: cpf sem máscara e nome sem acentos
-      expect(cobCall.data.devedor).toBeDefined();
-      expect(cobCall.data.devedor.cpf).toBe('98765432100');
-      expect(cobCall.data.devedor.nome).toBe('Maria Souza');
-
-      // valor: original como string com 2 casas decimais
-      expect(cobCall.data.valor).toBeDefined();
-      expect(cobCall.data.valor.original).toBe('200.00');
-
-      // calendario
-      expect(cobCall.data.calendario).toBeDefined();
-      expect(cobCall.data.calendario.expiracao).toBe(3600);
-
-      // chave
-      expect(cobCall.data.chave).toBe('61092027000146');
-
-      // solicitacaoPagador
-      expect(cobCall.data.solicitacaoPagador).toBe('Inscricao Metanoia Radical');
-    });
-
-    test('nome com acentos é normalizado antes de enviar ao Sicoob', async () => {
-      axios.mockResolvedValueOnce({ data: { access_token: 'tok' } });
-      axios.mockResolvedValueOnce({ data: { txid: 'txid2', pixCopiaECola: 'pix-val' } });
-
-      await request(app)
-        .post('/gerar-pix')
-        .send({ valor: '50.00', cpf: '111.222.333-44', nome: 'José Ângelo' })
-        .set('Content-Type', 'application/json');
-
-      const cobCall = axios.mock.calls[1][0];
-      // Acentos removidos
-      expect(cobCall.data.devedor.nome).toBe('Jose Angelo');
+    expect(cob.method).toBe('post');
+    expect(cob.url).toBe('https://api-pix.sicredi.com.br/api/v2/cob');
+    expect(cob.headers.Authorization).toBe('Bearer tok-s');
+    expect(cob.data).toEqual({
+      calendario: { expiracao: 3600 },
+      devedor: { cpf: '98765432100', nome: 'Jose Angelo' },
+      valor: { original: '150.00', modalidadeAlteracao: 0 },
+      chave: 'chave-sicredi@exemplo.com',
+      solicitacaoPagador: 'Inscricao Metanoia Radical',
     });
   });
 
-  // ─── Requirement 3.1 + 3.2 ──────────────────────────────────────────────────
-  describe('3.1 / 3.2 — httpsAgent é passado em todas as chamadas axios dentro de /gerar-pix', () => {
-    test('todas as chamadas axios em /gerar-pix incluem httpsAgent', async () => {
-      axios.mockResolvedValueOnce({ data: { access_token: 'tok' } });
-      axios.mockResolvedValueOnce({ data: { txid: 'txid3', pixCopiaECola: 'pix-val' } });
+  test('reaproveita o token entre cobrancas', async () => {
+    axios.mockResolvedValueOnce({ data: { access_token: 'tok-s', expires_in: 3599 } });
+    axios.mockResolvedValueOnce({ data: { txid: 'a', pixCopiaECola: 'cc' } });
+    axios.mockResolvedValueOnce({ data: { txid: 'b', pixCopiaECola: 'cc' } });
 
-      await request(app)
-        .post('/gerar-pix')
-        .send({ valor: '75.00', cpf: '000.111.222-33', nome: 'Carlos Lima' })
-        .set('Content-Type', 'application/json');
+    await gerar();
+    await gerar();
 
-      // Todas as chamadas feitas dentro de /gerar-pix devem ter httpsAgent
-      for (const [callArgs] of axios.mock.calls) {
-        expect(callArgs.httpsAgent).toBeDefined();
-      }
-    });
+    const pedidosDeToken = axios.mock.calls.filter(([c]) => c.url.endsWith('/oauth/token'));
+    expect(pedidosDeToken).toHaveLength(1);
   });
 
-  // ─── Requirement 3.4 ────────────────────────────────────────────────────────
-  describe('3.4 — Erros retornam status 500 com campo detalhes', () => {
-    test('quando o token falha, retorna 500 com campo detalhes', async () => {
-      const authError = new Error('Auth failed');
-      authError.response = { data: { error: 'unauthorized' } };
-      axios.mockRejectedValueOnce(authError);
+  test('token recusado (401): pede outro e tenta de novo uma vez', async () => {
+    const recusado = new Error('401');
+    recusado.response = { status: 401, data: {} };
+    axios.mockResolvedValueOnce({ data: { access_token: 'velho', expires_in: 3599 } });
+    axios.mockRejectedValueOnce(recusado);
+    axios.mockResolvedValueOnce({ data: { access_token: 'novo', expires_in: 3599 } });
+    axios.mockResolvedValueOnce({ data: { txid: 'tx', pixCopiaECola: 'cc' } });
 
-      const response = await request(app)
-        .post('/gerar-pix')
-        .send({ valor: '100.00', cpf: '123.456.789-00', nome: 'Teste Erro' })
-        .set('Content-Type', 'application/json');
+    const resposta = await gerar();
 
-      expect(response.status).toBe(500);
-      expect(response.body).toHaveProperty('detalhes');
-    });
-
-    test('quando a criação da cobrança falha, retorna 500 com campo detalhes', async () => {
-      axios.mockResolvedValueOnce({ data: { access_token: 'tok' } });
-
-      const cobError = new Error('Cobrança failed');
-      cobError.response = { data: { mensagem: 'Dados inválidos' } };
-      axios.mockRejectedValueOnce(cobError);
-
-      const response = await request(app)
-        .post('/gerar-pix')
-        .send({ valor: '100.00', cpf: '123.456.789-00', nome: 'Teste Erro 2' })
-        .set('Content-Type', 'application/json');
-
-      expect(response.status).toBe(500);
-      expect(response.body).toHaveProperty('detalhes');
-    });
+    expect(resposta.status).toBe(200);
+    expect(axios.mock.calls[3][0].headers.Authorization).toBe('Bearer novo');
   });
 
-  // ─── Requirement 3.5 ────────────────────────────────────────────────────────
-  describe('3.5 — GET /token continua funcionando independentemente', () => {
-    test('GET /token retorna o token OAuth2 corretamente', async () => {
-      axios.mockResolvedValueOnce({
-        data: { access_token: 'token-independente', token_type: 'Bearer', expires_in: 300 },
-      });
+  test('usa a URL de homologacao quando configurada', async () => {
+    process.env.SICREDI_BASE_URL = 'https://api-pix-h.sicredi.com.br/';
+    axios.mockResolvedValueOnce({ data: { access_token: 't', expires_in: 3599 } });
+    axios.mockResolvedValueOnce({ data: { txid: 'tx', pixCopiaECola: 'cc' } });
 
-      const response = await request(app).get('/token');
+    await gerar();
 
-      expect(response.status).toBe(200);
-      expect(response.body.access_token).toBe('token-independente');
-      expect(response.body.token_type).toBe('Bearer');
-    });
-
-    test('GET /token com erro retorna 500 com campo detalhes', async () => {
-      const tokenError = new Error('Token service unavailable');
-      axios.mockRejectedValueOnce(tokenError);
-
-      const response = await request(app).get('/token');
-
-      expect(response.status).toBe(500);
-      expect(response.body).toHaveProperty('detalhes');
-    });
-
-    test('GET /token chama o endpoint correto do Sicoob com httpsAgent', async () => {
-      axios.mockResolvedValueOnce({ data: { access_token: 'tok' } });
-
-      await request(app).get('/token');
-
-      const tokenCall = axios.mock.calls[0][0];
-      expect(tokenCall.url).toBe(
-        'https://auth.sicoob.com.br/auth/realms/cooperado/protocol/openid-connect/token'
-      );
-      expect(tokenCall.httpsAgent).toBeDefined();
-    });
+    expect(axios.mock.calls[1][0].url).toBe('https://api-pix-h.sicredi.com.br/api/v2/cob');
   });
 
-  // ─── Requirement 3.6 ────────────────────────────────────────────────────────
-  describe('3.6 — POST /gerar-boleto continua funcionando independentemente', () => {
-    const boletoPayload = {
-      valor: '300.00',
-      cpf: '111.222.333-44',
-      nome: 'Ana Paula',
-      endereco: 'Rua das Flores, 123',
-      cidade: 'São Paulo',
-      cep: '01310-100',
-      uf: 'SP',
-    };
+  test('sem chave Pix configurada, recusa sem chamar a API de cobranca', async () => {
+    delete process.env.SICREDI_CHAVE_PIX;
+    axios.mockResolvedValueOnce({ data: { access_token: 't', expires_in: 3599 } });
 
-    test('POST /gerar-boleto retorna os dados do boleto corretamente', async () => {
-      axios.mockResolvedValueOnce({ data: { access_token: 'tok-boleto' } });
-      axios.mockResolvedValueOnce({
-        data: { numeroNossoNumero: 999, linhaDigitavel: '12345.67890' },
-      });
+    const resposta = await gerar();
 
-      const response = await request(app)
-        .post('/gerar-boleto')
-        .send(boletoPayload)
-        .set('Content-Type', 'application/json');
-
-      expect(response.status).toBe(200);
-      expect(response.body).toBeDefined();
-    });
-
-    test('POST /gerar-boleto com erro retorna 500 com campo detalhes', async () => {
-      const boletoError = new Error('Boleto service error');
-      boletoError.response = { data: { mensagem: 'Contrato inválido' } };
-      axios.mockResolvedValueOnce({ data: { access_token: 'tok-boleto' } });
-      axios.mockRejectedValueOnce(boletoError);
-
-      const response = await request(app)
-        .post('/gerar-boleto')
-        .send(boletoPayload)
-        .set('Content-Type', 'application/json');
-
-      expect(response.status).toBe(500);
-      expect(response.body).toHaveProperty('detalhes');
-    });
-
-    test('POST /gerar-boleto usa httpsAgent em todas as chamadas axios', async () => {
-      axios.mockResolvedValueOnce({ data: { access_token: 'tok-boleto' } });
-      axios.mockResolvedValueOnce({ data: { resultado: 'ok' } });
-
-      await request(app)
-        .post('/gerar-boleto')
-        .send(boletoPayload)
-        .set('Content-Type', 'application/json');
-
-      for (const [callArgs] of axios.mock.calls) {
-        expect(callArgs.httpsAgent).toBeDefined();
-      }
-    });
+    expect(resposta.status).toBe(500);
+    expect(axios.mock.calls.some(([c]) => c.url.endsWith('/cob'))).toBe(false);
   });
+
+  test('cadastra o webhook com PUT /webhook/{chave}', async () => {
+    axios.mockResolvedValueOnce({ data: { access_token: 't', expires_in: 3599 } });
+    axios.mockResolvedValueOnce({ data: {} });
+
+    await sicredi.cadastrarWebhook('https://exemplo.supabase.co/functions/v1/x/token');
+
+    const put = axios.mock.calls[1][0];
+    expect(put.method).toBe('put');
+    expect(put.url).toBe(
+      'https://api-pix.sicredi.com.br/api/v2/webhook/chave-sicredi%40exemplo.com'
+    );
+    expect(put.data).toEqual({ webhookUrl: 'https://exemplo.supabase.co/functions/v1/x/token' });
+  });
+});
+
+test('PIX_PROVEDOR desconhecido devolve 500', async () => {
+  process.env.PIX_PROVEDOR = 'banco-x';
+  expect((await gerar()).status).toBe(500);
+  expect(axios).not.toHaveBeenCalled();
 });
