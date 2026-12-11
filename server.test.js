@@ -61,7 +61,7 @@ describe('Sicoob (padrao, comportamento de producao)', () => {
     expect(token.data).toContain('client_id=client-sicoob');
     expect(cob.url).toBe('https://api.sicoob.com.br/pix/api/v2/cob');
     expect(cob.data).toEqual({
-      calendario: { expiracao: 3600 },
+      calendario: { expiracao: 1800 },
       devedor: { cpf: '98765432100', nome: 'Jose Angelo' },
       valor: { original: '150.00' },
       chave: '61092027000146',
@@ -151,7 +151,7 @@ describe('Sicredi (PIX_PROVEDOR=sicredi)', () => {
     expect(cob.url).toBe('https://api-pix.sicredi.com.br/api/v2/cob');
     expect(cob.headers.Authorization).toBe('Bearer tok-s');
     expect(cob.data).toEqual({
-      calendario: { expiracao: 3600 },
+      calendario: { expiracao: 1800 },
       devedor: { cpf: '98765432100', nome: 'Jose Angelo' },
       valor: { original: '150.00', modalidadeAlteracao: 0 },
       chave: 'chave-sicredi@exemplo.com',

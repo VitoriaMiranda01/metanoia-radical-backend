@@ -24,7 +24,7 @@ Guardar os valores sensíveis no **Secret Manager** e ligá-los ao serviço com
 | --- | --- |
 | `PIX_PROVEDOR` | `sicoob` (padrão) ou `sicredi` |
 | `BACKEND_SHARED_SECRET` | Se definido, exige o cabeçalho `x-metanoia-secret` igual. Mesmo valor do secret `PIX_BACKEND_SECRET` da Edge Function |
-| `PIX_EXPIRACAO_SEGUNDOS` | Validade do QR Code pedida ao banco (padrão 3600) |
+| `PIX_EXPIRACAO_SEGUNDOS` | Validade do QR Code pedida ao banco (padrão 1800 = 30 min, decisão do cliente) |
 | `SICOOB_CLIENT_ID`, `SICOOB_CERT_CONTENT`, `SICOOB_KEY_CONTENT`, `SICOOB_CERT_PASS` | Sicoob (base64 em `_CONTENT`, ou `_PATH` para arquivo local) |
 | `SICOOB_CHAVE_PIX` | Opcional; padrão é a chave CNPJ atual |
 | `SICREDI_CLIENT_ID`, `SICREDI_CLIENT_SECRET` | Credencial gerada no Portal do Desenvolvedor (produção) ou no Internet Banking (homologação) |

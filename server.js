@@ -17,9 +17,10 @@ app.use(cors({
 }));
 app.use(express.json());
 
-// Prazo do QR Code pedido ao banco. Mantido em 3600 s (como antes) ate o
-// cliente decidir o prazo -- a Edge Function grava 30 min em expires_at.
-const EXPIRACAO_SEGUNDOS = Number(process.env.PIX_EXPIRACAO_SEGUNDOS) || 3600;
+// Prazo do QR Code pedido ao banco: 30 minutos, definido pelo cliente em
+// 11/12/2026. Igual ao expires_at que a Edge Function grava (antes o banco
+// recebia 60 min e o sistema considerava 30).
+const EXPIRACAO_SEGUNDOS = Number(process.env.PIX_EXPIRACAO_SEGUNDOS) || 1800;
 const ERRO_COBRANCA = 'Erro ao criar cobrança PIX';
 
 // --- Segredo compartilhado com a Edge Function ---------------------------
