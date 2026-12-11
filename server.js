@@ -1,12 +1,12 @@
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+'use strict';
+
+const crypto = require('crypto');
 const express = require('express');
 const cors = require('cors');
-const fs = require('fs');
-const https = require('https');
-const axios = require('axios');
-const qs = require('qs');
 const QRCode = require('qrcode');
 require('dotenv').config();
+
+const { provedorAtivo } = require('./providers');
 
 const app = express();
 app.use(cors({
@@ -17,22 +17,52 @@ app.use(cors({
 }));
 app.use(express.json());
 
-// Configuração do certificado mTLS (carregado sob demanda)
-function getHttpsAgent() {
-    const certContent = process.env.SICOOB_CERT_CONTENT
-        ? Buffer.from(process.env.SICOOB_CERT_CONTENT, 'base64').toString('utf-8')
-        : fs.readFileSync(process.env.SICOOB_CERT_PATH);
+// Prazo do QR Code pedido ao banco: 30 minutos, definido pelo cliente em
+// 11/12/2026. Igual ao expires_at que a Edge Function grava (antes o banco
+// recebia 60 min e o sistema considerava 30).
+const EXPIRACAO_SEGUNDOS = Number(process.env.PIX_EXPIRACAO_SEGUNDOS) || 1800;
+const ERRO_COBRANCA = 'Erro ao criar cobrança PIX';
 
-    const keyContent = process.env.SICOOB_KEY_CONTENT
-        ? Buffer.from(process.env.SICOOB_KEY_CONTENT, 'base64').toString('utf-8')
-        : fs.readFileSync(process.env.SICOOB_KEY_PATH);
+// --- Segredo compartilhado com a Edge Function ---------------------------
+// O CORS so limita navegadores: sem isto, qualquer pessoa chamava /gerar-pix
+// direto e gerava cobrancas em nome da organizacao.
+//
+// Se BACKEND_SHARED_SECRET estiver definido, o cabecalho x-metanoia-secret e
+// obrigatorio. Se nao estiver, a rota continua aberta como antes (e avisa no
+// log) -- assim a Edge Function pode ser publicada primeiro, ja enviando o
+// cabecalho, e so depois o segredo e ligado aqui, sem derrubar pagamentos.
+let avisouSemSegredo = false;
 
-    return new https.Agent({
-        cert: certContent,
-        key: keyContent,
-        passphrase: process.env.SICOOB_CERT_PASS,
-        rejectUnauthorized: false
-    });
+function segredoConfere(recebido, esperado) {
+    const a = Buffer.from(String(recebido || ''));
+    const b = Buffer.from(esperado);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function exigirSegredo(req, res, next) {
+    const esperado = process.env.BACKEND_SHARED_SECRET;
+    if (!esperado) {
+        if (!avisouSemSegredo) {
+            console.warn('[pix] BACKEND_SHARED_SECRET nao definido: /gerar-pix esta aberto');
+            avisouSemSegredo = true;
+        }
+        return next();
+    }
+    if (!segredoConfere(req.get('x-metanoia-secret'), esperado)) {
+        return res.status(401).json({ error: 'Nao autorizado' });
+    }
+    return next();
+}
+
+// Resumo do erro para o log: status e codigo, sem corpo de requisicao nem
+// dados do pagador.
+function resumoDoErro(erro) {
+    const status = erro.response?.status;
+    const dados = erro.response?.data || {};
+    const tipo = dados.type || dados.title || dados.error || dados.mensagem;
+    return [status && `status=${status}`, tipo && `tipo=${tipo}`, !status && erro.message]
+        .filter(Boolean)
+        .join(' ');
 }
 
 // Rota de health check
@@ -41,92 +71,43 @@ app.get('/health', (req, res) => {
 });
 
 // Rota para Criar Cobrança PIX
-app.post('/gerar-pix', async (req, res) => {
+app.post('/gerar-pix', exigirSegredo, async (req, res) => {
+    const { valor, cpf, nome } = req.body || {};
+    if (!valor || typeof cpf !== 'string' || typeof nome !== 'string') {
+        return res.status(400).json({ error: 'Dados da cobrança incompletos' });
+    }
+
+    let provedor;
     try {
-        const { valor, cpf, nome } = req.body;
-        const httpsAgent = getHttpsAgent();
-
-        // 1. Obter token de acesso
-        const authResponse = await axios({
-            method: 'post',
-            url: 'https://auth.sicoob.com.br/auth/realms/cooperado/protocol/openid-connect/token',
-            headers: {
-                'Content-Type': 'application/x-www-form-urlencoded',
-                'User-Agent': 'MetanoiaRadical-App/1.0'
-            },
-            httpsAgent,
-            data: qs.stringify({
-                grant_type: 'client_credentials',
-                client_id: process.env.SICOOB_CLIENT_ID,
-                scope: 'cob.read cob.write pix.read pix.write'
-            })
-        });
-
-        const token = authResponse.data.access_token;
-
-        // 2. Criar a cobrança PIX
-        const cobranca = await axios({
-            method: 'post',
-            url: 'https://api.sicoob.com.br/pix/api/v2/cob',
-            headers: {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json',
-                'User-Agent': 'MetanoiaRadical-App/1.0'
-            },
-            httpsAgent,
-            data: {
-                calendario: { expiracao: 3600 },
+        provedor = provedorAtivo();
+        const { txid, pixCopiaECola } = await provedor.criarCobranca({
+            cobranca: {
+                calendario: { expiracao: EXPIRACAO_SEGUNDOS },
                 devedor: {
                     cpf: cpf.replace(/\D/g, ''),
-                    nome: nome.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+                    nome: nome.normalize('NFD').replace(/[̀-ͯ]/g, '')
                 },
-                valor: {
-                    original: parseFloat(valor).toFixed(2).toString()
-                },
-                chave: '61092027000146',
+                valor: { original: parseFloat(valor).toFixed(2).toString() },
                 solicitacaoPagador: 'Inscricao Metanoia Radical'
             }
         });
 
-        // 3. Obter o código PIX copia e cola (brcode)
-        const txid = cobranca.data.txid;
-        let pixCopiaECola = cobranca.data.brcode || cobranca.data.pixCopiaECola;
-
-        // Se não veio na criação, consulta pelo txid
         if (!pixCopiaECola) {
-            const cobConsulta = await axios({
-                method: 'get',
-                url: `https://api.sicoob.com.br/pix/api/v2/cob/${txid}`,
-                headers: {
-                    'Authorization': `Bearer ${token}`,
-                    'Content-Type': 'application/json',
-                    'User-Agent': 'MetanoiaRadical-App/1.0'
-                },
-                httpsAgent
-            });
-            pixCopiaECola = cobConsulta.data.brcode || cobConsulta.data.pixCopiaECola;
-        }
-
-        if (!pixCopiaECola) {
+            console.error(`[pix] ${provedor.nome}: cobranca sem codigo copia e cola`);
             return res.status(500).json({
-                error: 'Código PIX não retornado pelo Sicoob. Verifique a chave PIX e o status da conta.'
+                error: 'Código PIX não retornado pelo banco. Verifique a chave PIX e o status da conta.'
             });
         }
 
-        // 4. Gerar imagem do QR Code localmente
+        // Imagem do QR Code gerada localmente.
         const qrcode = await QRCode.toDataURL(pixCopiaECola);
 
-        // txid precisa ir na resposta -- e o identificador real da cobranca no
-        // Sicoob, usado depois para casar a notificacao do webhook com o
-        // registro correto na tabela pix_sicoob (ver sicoob-pix-create).
-        res.json({ pixCopiaECola, qrcode, txid });
-
-    } catch (error) {
-        console.error('Erro ao gerar PIX:', error.response ? JSON.stringify(error.response.data) : error.message);
-        res.status(500).json({
-            error: 'Erro ao criar cobrança PIX',
-            detalhes: error.response?.data || error.message
-        });
+        // txid e o identificador da cobranca no banco, usado pelo webhook
+        // para achar o registro certo em pix_sicoob (ver sicoob-pix-create).
+        return res.json({ pixCopiaECola, qrcode, txid });
+    } catch (erro) {
+        console.error(`[pix] ${provedor?.nome || '?'}: falha ao gerar cobranca: ${resumoDoErro(erro)}`);
+        return res.status(500).json({ error: ERRO_COBRANCA });
     }
 });
 
@@ -134,7 +115,7 @@ const PORT = process.env.PORT || 3001;
 
 if (require.main === module) {
     app.listen(PORT, () => {
-        console.log(`Servidor rodando em http://localhost:${PORT}`);
+        console.log(`Servidor rodando na porta ${PORT}`);
     });
 }
 

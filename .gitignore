@@ -15,3 +15,7 @@ key_b64.txt
 # Logs e arquivos do sistema
 npm-debug.log*
 .DS_Store
+# Scripts locais de deploy com segredos
+set-env.*
+*.cer
+*.crt
